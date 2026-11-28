@@ -493,12 +493,26 @@ class Qwen3TTSTalkerForConditionalGeneration(nn.Module):
 
     def forward(
         self,
+        # 当前 batch 的 token ids，形状 [batch_size]（decode）或 [total_prefill_tokens]（prefill）。
+        # 在 vLLM-Omni 中，这些 id 主要用于 KV Cache 索引和 bookkeeping；
+        # 实际的 embedding 可能由 inputs_embeds 参数直接传入（绕过 embedding lookup）。
         input_ids: torch.Tensor,
+        # 每个 token 在各自序列中的位置索引，用于 RoPE 位置编码。
+        # 形状与 input_ids 相同，取值范围 [0, seq_len)。
         positions: torch.Tensor,
+        # 跨 forward 步传递的中间结果（如 KV Cache 的 prefill→decode 传递）。
+        # 在 prefill→decode 解耦（PD disaggregation）场景下使用；
+        # 单引擎内通常为 None，由 vLLM 的 KV Cache Manager 管理缓存。
         intermediate_tensors: IntermediateTensors | None = None,
+        # 可选的预计算 embedding，形状 [batch_size, hidden_dim]。
+        # 当 preprocess 已经将 token ids 转为 embedding（如 TTS 中拼接了
+        # 文本/音频/参考音频的 embedding）时，模型直接使用此参数而不再查 embedding table。
         inputs_embeds: torch.Tensor | None = None,
-        **_: Any,
+        **_: Any,  # 吸收 vLLM 传入的其他关键字参数（如 attention metadata 等），本模型不使用
     ) -> torch.Tensor | IntermediateTensors:
+        # 直接委托给内部 TalkerModel 完成一次前向传播。
+        # 输出为 hidden_states（[batch_size, hidden_dim]），
+        # 后续由 compute_logits 生成 codec token 的概率分布。
         return self.model(input_ids, positions, intermediate_tensors, inputs_embeds)
 
     def compute_logits(
@@ -796,11 +810,30 @@ class Qwen3TTSTalkerForConditionalGeneration(nn.Module):
     # -------------------- preprocess / postprocess --------------------
 
     def preprocess(
-        self, # 是qwen3-tts模型
+        self,  # 是qwen3-tts模型
+        # 当前调度器分配给本阶段的 token ids 片段。
+        # prefill 时为 prompt 的 token ids（多 token），
+        # decode 时为上一 step 生成的单个 codec token id。
+        # 形状：[span_len]（1D）。
         input_ids: torch.Tensor,
+        # 可选的预计算 embedding（通常来自上游阶段或跨阶段传递）。
+        # 若不为 None，模型将直接使用而非查 embedding table。
+        # prefill 时通常为 None（由本函数构建 prompt embedding），
+        # decode 时由本函数根据 codec token id 生成单步 embedding。
         input_embeds: torch.Tensor | None,
+        # 携带上游阶段传递的上下文数据和 vLLM 调度元信息，包括：
+        #   - "embed": 上游阶段（如 Thinker/文本编码器）传递的 prefill embedding 缓存
+        #   - "hidden_states": Thinker 的 trailing text hidden states（逐步喂给 Talker）
+        #   - "meta": 元数据（task_type、codec_streaming 标志、offset 计数器等）
+        #   - "additional_information": 用户级附加信息（说话人、语言、预计算文本 ids 等）
+        #   - "_omni_is_prefill" / "_omni_num_computed_tokens" / "_omni_prompt_len":
+        #     vLLM 调度器注入的 prefill/decode 阶段标识和进度信息
         **info_dict: Any,
-    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
+    ) -> tuple[
+        torch.Tensor,          # 处理后的 input_ids（prefill 时填充为 codec_pad_id，decode 时原样返回）
+        torch.Tensor,          # 处理后的 inputs_embeds（prefill 时为完整 prompt embedding，decode 时为单步 embedding）
+        dict[str, Any],        # 更新后的 info_dict（写回 offset、codec_frame_valid、ref_code 等状态）
+    ]:
         # Metadata may be passed flattened or under `additional_information`; normalize to flattened keys.
         additional_information = info_dict.get("additional_information")
         if isinstance(additional_information, dict):
