@@ -308,7 +308,7 @@ def _validate_ep(spec: StrategySpec, owner: L1Owner) -> None:
     if owner != "engine":
         _fail(f"ep axis {spec.name!r} is realized intra-engine; l1_owner must be 'engine', got {owner!r}")
 
-
+# 将策略转换为`OmniParallelConfig`
 def translate_strategy_stack(specs: Sequence[StrategySpec]) -> OmniParallelConfig:
     """Translate a spec stack into an ``OmniParallelConfig``.
 

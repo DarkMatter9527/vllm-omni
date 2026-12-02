@@ -117,7 +117,7 @@ def _build_spec(role: str, entry: Mapping[str, Any]) -> StrategySpec:
         shard_extension=shard_extension,
     )
 
-
+# 将每个模型阶段的`axis + size` 解析为StrategySpec
 def parse_strategy_specs(data: Mapping[str, Any]) -> dict[str, list[StrategySpec]]:
     """Parse an already-loaded strategy mapping into per-role spec stacks."""
     strategies = data.get("strategies", data)

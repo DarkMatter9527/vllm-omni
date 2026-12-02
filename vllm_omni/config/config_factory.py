@@ -286,6 +286,7 @@ class StageConfigFactory:
         # cannot select an unrelated pipeline.
         return _match_pipeline_key(model, OMNI_PIPELINES.keys())
 
+    # 模型类型的自动识别和注册表查询
     @classmethod
     def get_pipeline_config(
         cls,
@@ -295,6 +296,19 @@ class StageConfigFactory:
         user_deploy_config: DeployConfig | None = None,
     ) -> PipelineConfig | None:
         """Resolve the PipelineConfig for a model path/name."""
+        """
+        Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
+                ↓ 读取模型 config.json
+        model_type = "qwen3_tts"
+                ↓
+        OMNI_PIPELINES["qwen3_tts"]
+                ↓
+        QWEN3_TTS_PIPELINE
+                ↓ 加载默认 deploy overlay
+        qwen3_tts.yaml
+                ↓
+        Talker → Code2Wav → 音频
+        """
         model_type = cls.try_infer_model_type(model=model, trust_remote_code=trust_remote_code)
         hf_config = cls.get_hf_config(model=model, trust_remote_code=trust_remote_code)
 

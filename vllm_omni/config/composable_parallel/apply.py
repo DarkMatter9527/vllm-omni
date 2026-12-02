@@ -196,7 +196,7 @@ def _check_devices(runtime: dict[str, Any], cfg: OmniParallelConfig, *, role: Ro
         role=role,
     )
 
-
+# 将 TP/DP/PP 写入阶段引擎参数
 def _apply_to_stage(stage: Any, cfg: OmniParallelConfig, *, role: RoleKey) -> None:
     declared = set(cfg.l1_owners.keys())
     if hasattr(stage, "parallel_config") and hasattr(stage, "runtime_config"):

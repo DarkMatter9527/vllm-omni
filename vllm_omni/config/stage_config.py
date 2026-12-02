@@ -1096,7 +1096,7 @@ def resolve_deploy_yaml(path: str | Path) -> dict[str, Any]:
 
     return merged
 
-
+# 把yaml解析为DeployConfig
 def load_deploy_config(path: str | Path) -> DeployConfig:
     """Load a deploy YAML (with optional base_config inheritance)."""
     raw_dict = resolve_deploy_yaml(path)
@@ -1528,7 +1528,7 @@ def validate_stage_async_chunk_edges(pipeline: PipelineConfig, deploy: DeployCon
                     "Set the same async_chunk mode on both stages or disable pipeline-wide async_chunk."
                 )
 
-
+# 将流水线拓扑+部署覆盖层+平台覆盖合并为每一阶段的stageconfig
 def merge_pipeline_deploy(
     pipeline: PipelineConfig,
     deploy: DeployConfig,
