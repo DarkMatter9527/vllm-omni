@@ -55,6 +55,7 @@ device_suffix=${3:-}
 image_name=${IMAGE_NAME:-vllm-omni-ci-npu}
 image_registry=${IMAGE_REGISTRY:-swr.cn-southwest-2.myhuaweicloud.com/modelfoundry}
 buildkitd_addr=${BUILDKITD_ADDR:-tcp://buildkitd-service.buildkitd:1234}
+cache_ref="${image_registry}/${image_name}:build-cache${device_suffix:--a2}"
 
 
 # =============================================================================
@@ -64,6 +65,7 @@ buildkitd_addr=${BUILDKITD_ADDR:-tcp://buildkitd-service.buildkitd:1234}
 echo "--- Building and pushing NPU Test Image"
 echo "Image: ${image_registry}/${image_name}:${image_tag}"
 echo "Dockerfile: ${dockerfile}"
+echo "Registry cache: ${cache_ref}"
 
 
 # =============================================================================
@@ -77,9 +79,9 @@ if ! command -v buildctl &> /dev/null; then
   buildkit_version=v0.29.0
   # 昇腾/NPU 构建机是 ARM 架构（鲲鹏 CPU），所以要下 linux-arm64 的包，而不是常见的 amd64。
   # wget -q 表示静默下载（不打印进度条）；-O 指定保存到哪个文件。
-  wget -q \
+  curl -fsSL \
     "https://github.com/moby/buildkit/releases/download/${buildkit_version}/buildkit-${buildkit_version}.linux-arm64.tar.gz" \
-    -O /tmp/buildkit.tar.gz
+    -o /tmp/buildkit.tar.gz
   # 解压：-x 解包，-z 表示是 gzip 压缩，-f 指定压缩文件，-C 指定解压到哪个目录。
   tar -xzf /tmp/buildkit.tar.gz -C /tmp/buildkit
   # 把可执行文件放进系统的 PATH 目录，之后就能直接写 buildctl，而不用写全路径。
@@ -153,6 +155,8 @@ buildctl \
   --opt "filename=${dockerfile}" \
   "${build_args[@]}" \
   --secret id=dockerconfig,src=/home/user/.docker/config.json \
+  --import-cache "type=registry,ref=${cache_ref}" \
+  --export-cache "type=registry,ref=${cache_ref},mode=max,ignore-error=true" \
   --output "type=image,name=${image_registry}/${image_name}:${image_tag},push=true" \
   --progress=plain
 

@@ -1,23 +1,18 @@
 # Qwen3-TTS deploy: talker → code2wav via shared-memory chunk streaming.
 # Verified on 1x H100.
 #
-# Runner selection:
-#   Model Runner V2 (MRV2) is EXPERIMENTAL and is the default runner on CUDA
-#   for this model. Set `model_runner: v1` to opt out. The `platforms:`
-#   sections at the end of this file keep V1 on NPU, XPU, ROCm and MUSA.
-#   See docs/configuration/stage_configs.md ("Qwen3-TTS with Model Runner V2").
+# See the Qwen3-TTS deployment settings in docs/configuration/stage_configs.md.
 #
 # Fields omitted from a stage fall back to StageDeployConfig defaults (see
 # vllm_omni/config/stage_config.py). Notable choices for this model:
 #   * Stage 0 (talker) sets max_num_batched_tokens=512 for async-chunk
 #     latency tuning (not correctness) — small per-step batches keep
-#     first-chunk latency low, and the MRV2 profiles rely on that bound.
+#     first-chunk latency low across the deployment profiles.
 #   * Stage 1 (code2wav) sets max_num_batched_tokens=65536 for correctness:
 #     codec prefill length (Q * num_frames) exceeds the 32k default.
-#   * Stage 0 does not set enforce_eager — talker runs cudagraph by default.
+#   * Stage 0 uses the existing platform graph defaults.
 #     Stage 1 defaults to false so Code2Wav can use its inner cudagraph;
 #     set true to disable that path in eager mode.
-model_runner: v2  # 模型运行器版本：v2 = Model Runner V2（实验性，CUDA 上本模型的默认运行器）；v1 = 旧版运行器
 async_chunk: true  # 启用异步分块：talker 每步只解码一小块 codec 帧即经连接器发给 code2wav，降低首帧延迟
 
 connectors:  # 声明 stage 之间传输中间数据的连接器（本部署为 talker → code2wav 的共享内存流式通道）
@@ -73,6 +68,9 @@ connectors:  # 声明 stage 之间传输中间数据的连接器（本部署为 
       # decode_cudagraph_batch_sizes: [1, 2, 4]
       # Limit eager batches to reduce temporary stateful cache allocations; CUDA Graph batching uses the buckets above.
       decode_batch_max_size: 4  # eager 模式下解码批大小上限，限制有状态缓存的临时分配；CUDA Graph 批处理用上方 bucket
+      # Qwen3-TTS NPU optimization defaults are owned by the model and loader.
+      # Set explicit overrides here or in stage additional_config; CUDA keeps
+      # its existing defaults when these options are omitted.
 
 stages:  # 流水线各 stage 的部署配置（省略字段回落到 StageDeployConfig 默认值）
   - stage_id: 0  # Stage 0：talker（自回归文本 → 音频码生成模型）
@@ -87,7 +85,7 @@ stages:  # 流水线各 stage 的部署配置（省略字段回落到 StageDeplo
     # See docs/design/feature/prefix_caching.md for the stage matrix.
     enable_prefix_caching: false  # 是否启用 Omni 前缀缓存（复用共享前缀的 codec 行；适用场景见上方注释）
     async_scheduling: true  # 启用 Omni 异步调度：本步采样与下一步输入准备重叠，压缩 step 间空隙
-    # Bound per-step prefill work (validated MRV2 basic profile). Small
+    # Bound per-step prefill work. Small
     # per-step batches keep first-chunk latency low.
     max_num_batched_tokens: 512  # 每步调度的最大 token 数，限制每步 prefill 工作量以压低首帧延迟
     max_model_len: 4096  # 该 stage 支持的最大序列长度（token 数）
@@ -150,8 +148,7 @@ stages:  # 流水线各 stage 的部署配置（省略字段回落到 StageDeplo
 
 platforms:  # 平台相关覆盖配置：按当前硬件平台覆盖顶层 / stage 设置
   rocm:  # AMD ROCm 平台
-    # MRV2 is not qualified on ROCm; keep the legacy V1 runner.
-    model_runner: v1  # ROCm 未验证 MRV2，使用旧版 V1 运行器
+    # Keep Code2Wav eager on ROCm.
     stages:  # 该平台下需要覆盖的 stage 配置列表
       - stage_id: 1  # 覆盖 Stage 1 (code2wav)
         # MIOpen Conv1d cannot be invoked while vLLM captures the outer
@@ -159,20 +156,19 @@ platforms:  # 平台相关覆盖配置：按当前硬件平台覆盖顶层 / sta
         # Stage 1 eager on ROCm so decoder convolutions execute normally.
         enforce_eager: true  # ROCm 下 MIOpen Conv1d 无法在外层 CUDA Graph 捕获时调用，Stage 1 强制 eager
   npu:  # 昇腾 NPU 平台
-    model_runner: v1  # NPU 上使用旧版 V1 运行器（MRV2 未在 NPU 验证）
     stages:  # 该平台下需要覆盖的 stage 配置列表
       - stage_id: 0  # 覆盖 Stage 0 (talker)
         enforce_eager: false  # NPU 上不禁用图执行，配合下方分块图捕获模式
         compilation_config:  # vLLM 编译配置
-          cudagraph_mode: PIECEWISE  # 分块式图捕获模式：只编译/捕获部分计算块（NPU 后端）
+          cudagraph_mode: FULL_AND_PIECEWISE  # 分块式图捕获模式：只编译/捕获部分计算块（NPU 后端）
       - stage_id: 1  # 覆盖 Stage 1 (code2wav)
+        async_scheduling: false
+        additional_config:
+          npu_incremental_codec: false
         compilation_config:  # vLLM 编译配置
           cudagraph_mode: PIECEWISE  # 分块式图捕获模式（NPU 后端）
   xpu:  # Intel XPU 平台
-    model_runner: v1  # XPU 上使用旧版 V1 运行器（MRV2 未在 XPU 验证）
     stages:  # 该平台下需要覆盖的 stage 配置列表
       - stage_id: 1  # 覆盖 Stage 1 (code2wav)
         # Level Zero cannot capture the Code2Wav graph.
         enforce_eager: true  # XPU 的 Level Zero 无法捕获 Code2Wav 图，Stage 1 强制 eager
-  musa:  # 摩尔线程 MUSA 平台
-    model_runner: v1  # MUSA 上使用旧版 V1 运行器（MRV2 未在 MUSA 验证）

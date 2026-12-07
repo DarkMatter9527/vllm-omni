@@ -8,6 +8,7 @@ Chunked vs end-to-end mode is dispatched from ``deploy.async_chunk``.
 # 标准两阶段流水线：Talker（文本 → RVQ 音频编解码 token）→ Code2Wav（编解码 token → 波形音频）。
 # 分块（chunked）模式与端到端（end-to-end）模式由部署配置 ``deploy.async_chunk`` 决定走哪条路径。
 
+from vllm_omni.config.endpoint_policy import speech_only_endpoint_restrictions
 from vllm_omni.config.stage_config import (
     PipelineConfig,         # 整条流水线的拓扑配置（冻结的 dataclass）
     StageExecutionType,     # 阶段执行类型枚举：LLM_AR（自回归）/ LLM_GENERATION（一次性生成）/ DIFFUSION（扩散）
@@ -41,6 +42,7 @@ register_key_accumulation_strategy("codec_frames", TensorAccumulationStrategy.CO
 # ==================== 标准两阶段流水线：Talker → Code2Wav ====================
 QWEN3_TTS_PIPELINE = PipelineConfig(
     model_type="qwen3_tts",                          # 模型类型标识：StageConfigFactory 据此把模型路由到本流水线
+    endpoint_restrictions=speech_only_endpoint_restrictions("Qwen3-TTS"),
     default_deploy_config_name="qwen3_tts.yaml",     # 默认部署配置文件（从 vllm_omni/deploy 目录加载，提供并行/显存等默认值）
     # Pipeline-level default; the code2wav stage overrides per-stage below.
     model_arch="Qwen3TTSTalkerForConditionalGeneration", # 所有AR的默认骨架  # 流水线级默认模型架构类；code2wav 阶段在下方用自己的 model_arch 覆盖它
@@ -53,6 +55,7 @@ QWEN3_TTS_PIPELINE = PipelineConfig(
             input_sources=(), # 路由:数据的输入      # 上游来源为空元组 → 本阶段直接接收用户请求，是数据流起点
             owns_tokenizer=True,                     # 本阶段持有 tokenizer：负责对输入文本做 tokenize
             engine_output_type="latent",             # 引擎输出标记为 latent：产出的是中间结果（codec），不是最终交付物
+            prompt_transform_func="vllm_omni.model_executor.models.qwen3_tts.prompt_checks.check_tts_prompt",
             # async_chunk（分块流式）模式下，把本阶段输出加工为下一阶段输入的 hook：
             # Talker 每解出一块 codec 就即时传给 code2wav，实现边生成边解码的流式流水线。
             async_chunk_process_next_stage_input_func=(f"{_PROC}.talker2code2wav_async_chunk"),
@@ -107,6 +110,7 @@ QWEN3_TTS_PIPELINE = PipelineConfig(
 # ==================== 单阶段融合流水线：Talker 内部直接出音频 ====================
 QWEN3_TTS_FUSED_PIPELINE = PipelineConfig(
     model_type="qwen3_tts_fused",                            # 独立的模型类型标识，与两阶段版本区分开
+    endpoint_restrictions=speech_only_endpoint_restrictions("Qwen3-TTS"),
     default_deploy_config_name="qwen3_tts_fused_single_gpu.yaml",  # 默认部署配置：单 GPU 的融合部署方案
     single_stage_async_chunk=True,                           # 单阶段自身以 async-chunk 方式流式产出最终音频（保留 deploy.async_chunk 行为）
     model_arch="Qwen3TTSTalkerForConditionalGeneration",     # 唯一的阶段沿用 Talker 架构类
@@ -118,6 +122,7 @@ QWEN3_TTS_FUSED_PIPELINE = PipelineConfig(
             execution_type=StageExecutionType.LLM_AR,        # 自回归 LLM 解码
             input_sources=(),                                # 无上游：直接接收用户请求
             owns_tokenizer=True,                             # 持有 tokenizer，负责输入文本的 tokenize
+            prompt_transform_func="vllm_omni.model_executor.models.qwen3_tts.prompt_checks.check_tts_prompt",
             final_output=True,                               # 本阶段即最终输出阶段（融合模式下 Talker 直接出音频）
             final_output_type="audio",                       # 最终输出模态：音频
             # The API output processor tags ``model_outputs`` by this modality.
