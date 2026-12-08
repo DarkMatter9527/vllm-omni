@@ -1,17 +1,57 @@
+# =============================================================================
+# vLLM-Omni 的 NPU（昇腾）CI 镜像
+#
+# 用途：在昇腾 NPU 机器上跑测试。
+# 做法：基于官方 vllm-ascend 镜像，再装 vllm-omni 及其依赖。
+# 结构：分两个阶段
+#   deps  —— 只装依赖（源码变了这层照样能复用缓存）
+#   最终阶段 —— 复用 deps，再把真正的源码拷进来
+
+# 注意：Dockerfile 不支持行内注释，所以多行 RUN 的每一步说明写在它上方的注释块里。
+# =============================================================================
+
+
+# 基础镜像的仓库地址（默认走南大镜像源，可用 --build-arg 覆盖）
 ARG VLLM_ASCEND_IMAGE=quay.nju.edu.cn/atlas-ci/vllm-ascend
+# vllm-ascend 的版本号：它决定了底层 vLLM / CANN 等组件的版本
 ARG VLLM_ASCEND_VERSION=v0.34.0
+# 设备后缀：不同昇腾型号（如 310P）用不同后缀区分，默认空字符串
 ARG VLLM_ASCEND_DEVICE_SUFFIX=
+# 第一阶段 deps：拼出完整镜像名并命名该阶段，后面用 FROM deps 复用
 FROM ${VLLM_ASCEND_IMAGE}:${VLLM_ASCEND_VERSION}${VLLM_ASCEND_DEVICE_SUFFIX} AS deps
 
+
+# 声明目标设备是 NPU，后续安装脚本会读这个变量走 NPU 分支
 ENV VLLM_OMNI_TARGET_DEVICE=npu
+# 容器内的工作目录（源码就放在这里）
 ARG APP_DIR=/vllm-workspace/vllm-omni
+# pip 使用的 PyPI 镜像地址，国内下载更快
 ARG NPU_CI_PYPI_INDEX_URL=https://mirrors.huaweicloud.com/repository/pypi/simple
+# 切换工作目录，后续命令都在这个目录下执行
 WORKDIR ${APP_DIR}
 
+
+
 # Record the vLLM version supplied by this device's base image before pip runs.
+# 中文：pip 装依赖之前，先把基础镜像自带的 vLLM 版本号记录到 /tmp 文件里，
+#       最后一步用它校验“装完依赖后 vLLM 版本没被悄悄换掉”。
 RUN python3 -c 'from importlib.metadata import version; print(version("vllm"))' \
     > /tmp/npu-ci-base-vllm-version
 
+
+
+# 安装系统层的运行依赖，各包作用：
+#   ffmpeg       —— 音视频编解码（处理/生成音频）
+#   libgl1       —— OpenGL 库，OpenCV 等图像库依赖
+#   libglib2.0-0 —— GLib 基础库，很多桌面/图形库的底层依赖
+#   libgomp1     —— OpenMP 运行时，多线程并行计算用
+#   libjemalloc2 —— jemalloc 内存分配器（下面会用它替换默认 malloc）
+#   libsm6 / libxext6 / libxrender1 / libxcb1 —— X11 图形窗口相关库
+#   espeak-ng    —— 语音合成引擎（TTS 兜底用）
+# 每一步含义：
+#   1) apt-get update 刷新软件源索引
+#   2) apt-get install -y 自动确认安装，--no-install-recommends 不装”推荐包“（减小体积）
+#   3) 删掉 apt 缓存和包列表，减小镜像体积——必须与安装写在同一条 RUN 里才有效
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         ffmpeg \
@@ -27,19 +67,42 @@ RUN apt-get update && \
     rm -rf /var/cache/apt/* && \
     rm -rf /var/lib/apt/lists/*
 
+
+    
 # Avoid glibc heap corruption at Python shutdown with the NPU runtime.
+# 中文：用 jemalloc 替换默认内存分配器，规避 NPU 运行时在 Python 退出时的堆内存损坏问题。
 ENV LD_PRELOAD=libjemalloc.so.2
 
+
+
+# 只拷贝测试依赖清单（单独一层：清单不改就能直接命中缓存，不用重装）
 COPY requirements/npu-test.txt requirements/
 
+
+
+# 安装测试依赖，两步：
+#   1) 先把 pip 自身升级到最新
+#   2) 按清单安装测试依赖；-v 打印详细日志，--default-timeout=60 放宽下载超时
+# 这里先 export PIP_INDEX_URL，保证同一条 RUN 里的 pip 都走镜像源
 RUN export PIP_INDEX_URL="${NPU_CI_PYPI_INDEX_URL}" && \
     python3 -m pip install -U pip && \
     python3 -m pip install -v -r requirements/npu-test.txt --default-timeout=60
 
+
+
 # Install the same NPU dependencies that setup.py declares before copying
 # the source tree so source-only changes can reuse this layer.
+# 中文：在拷贝源码之前先装好 setup.py 里声明的 NPU 依赖，
+#       这样只改源码时这一层仍可复用缓存。这里同样先单独拷贝依赖清单。
 COPY requirements/npu.txt requirements/common.txt requirements/
 
+
+
+# 安装 NPU 运行时依赖，四步：
+#   1) source CANN 工具链环境变量（昇腾的编译/运行基础环境）
+#   2) source ATB 加速库环境变量
+#   3) 把工具链的 devlib 目录加入动态库搜索路径（`uname -i` 自动取 CPU 架构名）
+#   4) 按 npu.txt 安装依赖：主源用华为云镜像，--extra-index-url 额外加上 CANN 专用源
 RUN source /usr/local/Ascend/ascend-toolkit/set_env.sh && \
     source /usr/local/Ascend/nnal/atb/set_env.sh && \
     export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/Ascend/ascend-toolkit/latest/`uname -i`-linux/devlib && \
@@ -47,42 +110,85 @@ RUN source /usr/local/Ascend/ascend-toolkit/set_env.sh && \
       --extra-index-url https://ascend.devcloud.huaweicloud.com/cann/pypi/simple \
       --default-timeout=60
 
+
+
 # Install the MiniCPM-o 4.5 vocoder and VAD fallback without replacing Ascend torch.
+# 中文：额外装 MiniCPM-o 4.5 的声码器（step-audio2）和 VAD 兜底包（silero-vad）。
+#       --no-deps 很关键：不连带安装依赖，避免把昇腾版 torch 覆盖掉。
 RUN PIP_INDEX_URL="${NPU_CI_PYPI_INDEX_URL}" python3 -m pip install -v --no-deps \
       "step-audio2>=1.0.0" \
       "silero-vad==6.2.3" \
       --default-timeout=60
 
+
+
+
 # Register the editable source path with a stub so the install can be cached.
 # The final stage overlays the real package at the same path.
+# 中文：先拷贝打包所需文件；用空壳包目录注册“可编辑安装”路径，让这层能缓存，
+#       最终阶段再把真正的源码覆盖到同一路径上。
 COPY pyproject.toml setup.py README.md LICENSE ./
+
+# 造一个空的 vllm_omni 包（只有 __init__.py），供下一步的可编辑安装使用
 RUN mkdir -p vllm_omni && touch vllm_omni/__init__.py
+
+# 以“可编辑模式”安装本项目（-e 即 editable），四步：
+#   1) source CANN 环境
+#   2) source ATB 环境
+#   3) 追加 devlib 到动态库路径
+#   4) 安装：VLLM_OMNI_VERSION_OVERRIDE 固定版本号；
+#      --no-deps 不装依赖（前面已装好），--no-build-isolation 复用当前环境编译
 RUN source /usr/local/Ascend/ascend-toolkit/set_env.sh && \
     source /usr/local/Ascend/nnal/atb/set_env.sh && \
     export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/Ascend/ascend-toolkit/latest/`uname -i`-linux/devlib && \
     VLLM_OMNI_VERSION_OVERRIDE=0.0.0+npu \
       python3 -m pip install -v -e . --no-deps --no-build-isolation
 
+
+
 # Fail the image build if dependency resolution replaced the base vLLM version.
+# 中文：校验版本——装完依赖后 vLLM 的版本必须和基础镜像一致，否则直接让构建失败。
+#       下面这段是内嵌的 Python 脚本（heredoc，'PY' 加引号表示不做变量替换）。
 RUN python3 - <<'PY'
+# 读取已安装包的版本号
 from importlib.metadata import version
+# 处理文件路径
 from pathlib import Path
 
+# 第一步记录下来的“基础镜像 vLLM 版本”文件
 record = Path("/tmp/npu-ci-base-vllm-version")
+# 读出期望版本（去掉首尾空白）
 expected = record.read_text().strip()
+# 读出当前实际安装的 vLLM 版本
 actual = version("vllm")
+# 两者不一致就报错退出，让镜像构建失败  
 if actual != expected:
     raise SystemExit(f"NPU CI expected base vLLM {expected}, found {actual} after dependency installation")
+# 打印校验通过的版本，方便看日志
 print(f"Verified NPU CI vLLM version: {actual}")
+# 删除临时文件，保持镜像干净
 record.unlink()
 PY
 
+
+
+
+# 运行时环境变量：目标设备 = NPU
 ENV VLLM_TARGET_DEVICE=npu
+# 多进程启动方式用 spawn（昇腾运行时的要求，避免 fork 带来的问题）
 ENV VLLM_WORKER_MULTIPROC_METHOD=spawn
 
+# 第二阶段：直接复用上面的 deps 层，不再重装依赖
 FROM deps
+
+# 重新声明工作目录变量（ARG 不会自动跨阶段继承）
 ARG APP_DIR=/vllm-workspace/vllm-omni
+
+# 进入工作目录
 WORKDIR ${APP_DIR}
+
+# 把完整源码拷进来，覆盖之前那个空的 vllm_omni 目录（--link 加速拷贝）
 COPY --link . .
 
+# 清空默认启动命令，让 CI 跑测试时自行指定入口
 ENTRYPOINT []
