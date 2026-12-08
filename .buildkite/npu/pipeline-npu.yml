@@ -1,9 +1,20 @@
 # Hook uploads this entry YAML; upload_pipeline.py --upload reads bootstrap-upload-steps.yml
 # and injects ``if`` by step ``key`` from skip-ci.
 steps:
-  - label: ":github: Resolve skip-ci & upload pipeline"
-    key: upload-ci-pipeline
+
+  # 【第一步：当"调度员"】这个任务自己不跑测试，只干一件事——
+  # 把 bootstrap-upload-steps.yml 里列好的子任务（造镜像、上传测试等），
+  # 先判断"哪些该跑、哪些可以跳过"，再把名单正式交给 Buildkite 流水线。
+
+  # 判断依据是本次改了哪些文件：比如只改文档、或只改 pytest 的 skip 标记，
+  
+  # 就没必要白造一遍镜像、白跑一遍 NPU 测试，脚本会自动给这些步骤加上 if 条件跳过。
+
+  - label: ":github: Resolve skip-ci & upload pipeline"  # 流水线上显示的任务名字
+    key: upload-ci-pipeline  # 任务编号，其它地方可以用这个名字引用它
     commands:
       - "python3 .buildkite/common/scripts/upload_pipeline.py --upload .buildkite/npu/bootstrap-upload-steps.yml"
+      # ↑ 运行上传脚本：读 bootstrap-upload-steps.yml → 按改动内容算好每个子任务是跑还是跳过
+      #   → 把 if 条件写回 YAML → 上传给 Buildkite。相当于"先划名单、打勾，再把名单交上去"
     agents:
-      queue: "medium_cpu_queue_premerge"
+      queue: "medium_cpu_queue_premerge"  # 只是跑个 Python 脚本，给台普通 CPU 机器就够，不用 NPU

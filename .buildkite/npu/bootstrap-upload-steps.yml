@@ -59,26 +59,38 @@ steps:
       BUILDKITD_ADDR: "tcp://buildkitd-service.buildkitd:1234"
     command: bash .buildkite/npu/scripts/build-npu-image.sh Dockerfile.npu.ci "$${VLLM_IMAGE_TAG}" -a3
 
-  - label: ":buildkit: Build and Push NPU Test Image - A5"
-    key: image-build-a5
-    agents: *npu-image-build-agents
-    plugins: *npu-image-build-plugins
+  # 【这段在做什么】给 A5 机器造一个"装好全套环境的系统盘"（镜像），传到华为云镜像仓库；
+  # 后面跑测试的机器直接下载它就能开工，不用每次重新装 Python、torch、昇腾驱动这些东西。
+  # 打个比方：镜像是"预制好的样板间"，测试机器是"拎包入住"。
+  - label: ":buildkit: Build and Push NPU Test Image - A5"  # 流水线上显示的任务名字
+    key: image-build-a5  # 任务编号：后面的测试任务写 depends_on: image-build-a5，意思就是"等它造完再跑"
+    agents: *npu-image-build-agents  # 用文件顶部预先定义好的那批机器来造（* 开头是 YAML 的"引用"，等于把那段配置原样抄过来）
+    plugins: *npu-image-build-plugins  # 造镜像要先登录仓库，这里会自动从 Vault（内部密码保险箱）取账号密码和证书
     env:
-      VLLM_IMAGE_TAG: "${BUILDKITE_COMMIT}-a5"
-      IMAGE_NAME: "vllm-omni-ci-npu"
-      IMAGE_REGISTRY: "swr.cn-southwest-2.myhuaweicloud.com/modelfoundry"
-      BUILDKITD_ADDR: "tcp://buildkitd-service.buildkitd:1234"
+      VLLM_IMAGE_TAG: "${BUILDKITE_COMMIT}-a5"  # 给镜像起"版本号"：本次提交的编号 + "-a5"，这样各平台的镜像就不会重名打架
+      IMAGE_NAME: "vllm-omni-ci-npu"  # 镜像仓库名（可以理解成"文件夹"），所有平台共用一个
+      IMAGE_REGISTRY: "swr.cn-southwest-2.myhuaweicloud.com/modelfoundry"  # 仓库网址：华为云西南二区的镜像仓库
+      BUILDKITD_ADDR: "tcp://buildkitd-service.buildkitd:1234"  # 真正干活的远程"造镜像工厂"的地址
+    # 下面这行才是真正开始造镜像：执行一个脚本，并告诉它三件事——
+    #   ① Dockerfile.npu.ci：安装说明书，写清楚要装哪些东西（Python、torch、昇腾驱动、本仓库代码……）
+    #   ② $${VLLM_IMAGE_TAG}：版本号。写成两个 $ 是因为 Buildkite 一看到 $ 就想提前替换掉，
+    #      写 $$ 等于说"先别动"，留给脚本运行时自己去读
+    #   ③ -a5：告诉脚本"这次是 A5 平台"，它据此挑 A5 专用的驱动安装包
     command: bash .buildkite/npu/scripts/build-npu-image.sh Dockerfile.npu.ci "$${VLLM_IMAGE_TAG}" -a5
 
-  - label: ":buildkit: Build and Push NPU Test Image - 310P"
-    key: image-build-310p
-    agents: *npu-image-build-agents
-    plugins: *npu-image-build-plugins
+  # 【这段在做什么】和上面 A5 那段套路完全一样，只是平台换成 310P（Atlas 300I 推理卡）：
+  # 照样是"造一份装好环境的系统盘 → 传到华为云仓库 → 给 310P 的测试用"。
+  - label: ":buildkit: Build and Push NPU Test Image - 310P"  # 流水线上显示的任务名字
+    key: image-build-310p  # 任务编号：后面的 310P 测试写 depends_on: image-build-310p，等它造完再跑
+    agents: *npu-image-build-agents  # 用文件顶部预先定义好的那批机器来造
+    plugins: *npu-image-build-plugins  # 自动从 Vault（内部密码保险箱）取仓库账号密码和证书
     env:
-      VLLM_IMAGE_TAG: "${BUILDKITE_COMMIT}-310p"
-      IMAGE_NAME: "vllm-omni-ci-npu"
-      IMAGE_REGISTRY: "swr.cn-southwest-2.myhuaweicloud.com/modelfoundry"
-      BUILDKITD_ADDR: "tcp://buildkitd-service.buildkitd:1234"
+      VLLM_IMAGE_TAG: "${BUILDKITE_COMMIT}-310p"  # 镜像"版本号"：本次提交编号 + "-310p"，各平台互不重名
+      IMAGE_NAME: "vllm-omni-ci-npu"  # 镜像仓库名，所有平台共用一个
+      IMAGE_REGISTRY: "swr.cn-southwest-2.myhuaweicloud.com/modelfoundry"  # 仓库网址：华为云西南二区
+      BUILDKITD_ADDR: "tcp://buildkitd-service.buildkitd:1234"  # 远程"造镜像工厂"的地址
+    # 和 A5 那段一样，三件事：①安装说明书 Dockerfile.npu.ci ②版本号（$$ 是让 Buildkite 先别替换）
+    # ③-310p 告诉脚本"这次是 310P 平台"，脚本据此挑对应驱动包，构建缓存也单独存，不和别的平台混。
     command: bash .buildkite/npu/scripts/build-npu-image.sh Dockerfile.npu.ci "$${VLLM_IMAGE_TAG}" -310p
 
   # Upload tests while images build. Each test declares its own image dependency.
