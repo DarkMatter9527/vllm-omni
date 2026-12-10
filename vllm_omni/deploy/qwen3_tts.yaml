@@ -15,6 +15,9 @@
 #     set true to disable that path in eager mode.
 async_chunk: true  # 启用异步分块：talker 每步只解码一小块 codec 帧即经连接器发给 code2wav，降低首帧延迟
 
+
+
+
 connectors:  # 声明 stage 之间传输中间数据的连接器（本部署为 talker → code2wav 的共享内存流式通道）
   connector_of_shared_memory:  # 连接器实例名（自定义标识，供 stage 的 input/output_connectors 引用）
     name: SharedMemoryConnector  # 连接器类型：基于共享内存的进程间传输，支撑音频码流的分块传递
@@ -72,6 +75,9 @@ connectors:  # 声明 stage 之间传输中间数据的连接器（本部署为 
       # Set explicit overrides here or in stage additional_config; CUDA keeps
       # its existing defaults when these options are omitted.
 
+
+
+
 stages:  # 流水线各 stage 的部署配置（省略字段回落到 StageDeployConfig 默认值）
   - stage_id: 0  # Stage 0：talker（自回归文本 → 音频码生成模型）
     max_num_seqs: 64  # 该 stage 最大并发序列数
@@ -119,6 +125,9 @@ stages:  # 流水线各 stage 的部署配置（省略字段回落到 StageDeplo
       top_k: 50  # 残差码本 top-k 采样
       top_p: 1.0  # 残差码本 nucleus 阈值：1.0 = 不截断
 
+
+
+
   - stage_id: 1  # Stage 1：code2wav（音频 codec 解码器，把 talker 码流合成波形）
     # Decoder compute dtype on GPU/NPU; 310P requires FP16 and overrides this.
     dtype: bfloat16  # 解码器计算精度：bfloat16（310P 强制 FP16 会覆盖此项）
@@ -145,6 +154,9 @@ stages:  # 流水线各 stage 的部署配置（省略字段回落到 StageDeplo
       top_k: -1  # top_k = -1 表示禁用 top-k（贪心解码下实际不生效）
       max_tokens: 65536  # 单次最大生成 token 数（与 max_model_len 对齐，容纳长码流展开）
       repetition_penalty: 1.0  # 无重复惩罚（1.0 = 关闭）
+
+
+
 
 platforms:  # 平台相关覆盖配置：按当前硬件平台覆盖顶层 / stage 设置
   rocm:  # AMD ROCm 平台

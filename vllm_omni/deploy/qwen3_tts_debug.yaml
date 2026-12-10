@@ -11,54 +11,58 @@
 model_runner: v2
 async_chunk: true
 
+
 connectors:
   connector_of_shared_memory:
-    name: SharedMemoryConnector
+    name: SharedMemoryConnector # 连接器类型，走本机内存共享，不走网络socket
     extra:
-      decode_streaming: false
-      talker_first_audio: true
-      codec_streaming: true
-      connector_get_sleep_s: 0.01
-      connector_get_max_wait_first_chunk: 3000
-      connector_get_max_wait: 300
+      decode_streaming: false # 关闭流式解码模式，下游解码器不做增量式逐步解码
+      talker_first_audio: true # 首包音频优先，Talker一旦产出第一块音频编码快立即发给下游
+      codec_streaming: true # 编码开启流式，不是一次性转完整段音频
+      connector_get_sleep_s: 0.01 # 连接器空轮询休眠时间，避免死循环占满CPU 
+      connector_get_max_wait_first_chunk: 3000 # 等待第一个音频分片的最大超时
+      connector_get_max_wait: 300 #后续分片等待超时
       # Must match the decoder sliding attention window.
-      codec_chunk_frames: 25
-      codec_left_context_frames: 72
+      codec_chunk_frames: 25 # 正常情况下，每一个编码分片包含25帧
+      codec_left_context_frames: 72 # 解码器左侧上下文(历史帧)缓存帧数
       # Emit only the first audio chunk early, then return to codec_chunk_frames.
-      initial_codec_chunk_frames: 1
+      initial_codec_chunk_frames: 1 # 第一个音频只出一帧
       # Debug: a single in-flight request needs only one decode batch bucket.
-      decode_batch_max_size: 1
+      decode_batch_max_size: 1 # 下游解码侧batch上限为 1
+
 
 stages:
-  - stage_id: 0
-    max_num_seqs: 1
+  - stage_id: 0  
+    max_num_seqs: 1  # 引擎对多同时承载多少条请求
     # 6 GiB laptop GPU: 0.5 * 6 GiB ~= 3 GiB, enough for the 2.14 GiB talker
     # weights plus a 4096-token KV cache.
-    gpu_memory_utilization: 0.5
-    trust_remote_code: true
-    enable_prefix_caching: false
-    async_scheduling: true
+    gpu_memory_utilization: 0.5 # 显存利用率阈值
+    trust_remote_code: true # 直接拉取HF模型仓库里自定义模型代码
+    enable_prefix_caching: false # 前缀缓存
+    async_scheduling: true # 异步调度
     # Small per-step batches keep first-chunk latency low (same as production).
-    max_num_batched_tokens: 512
-    max_model_len: 4096
+    max_num_batched_tokens: 512 # 单个batch最大token数量，也就是一个batch所有请求的token之和
+    max_model_len: 4096 # 模型支持的最大上下文长度
     devices: "0"
     # Debug: eager execution so breakpoints land in the talker forward pass.
-    enforce_eager: true
-    output_connectors:
-      to_stage_1: connector_of_shared_memory
+    enforce_eager: true # 不适用GPUGraph优化、编译优化
+    output_connectors: # 输出连接配置器
+      to_stage_1: connector_of_shared_memory # 使用共享内存做跨阶段数据传输，传给stage 1
     default_sampling_params:
       temperature: 0.9
       top_k: 50
       max_tokens: 4096
       min_tokens: 2
-      repetition_penalty: 1.05
+      repetition_penalty: 1.05 # 重复惩罚(抑制重复话术)
     # 0 = off; keep production default.
-    silence_ban_frames: 0
+    silence_ban_frames: 0 # 静音屏蔽, 0 = 关闭，Talker玉莹模型专属参数，用来跳过连续静音帧
     subtalker_sampling_params:
       do_sample: true
       temperature: 0.9
       top_k: 50
       top_p: 1.0
+
+
 
   - stage_id: 1
     # Decoder compute dtype on GPU/NPU; 310P requires FP16 and overrides this.
